@@ -26,7 +26,7 @@ use maprisma_clipboard::{
     clipboard, data_dir, load_prefs,
     skin::{SKIN_KEY, SKINS, normalize_skin, skin_label, skin_style},
 };
-use maprisma_kit::{AppInfo, corners, look, shot, window_size};
+use maprisma_kit::{AppInfo, corners, look, shot, update, update_ui, window_size};
 use serde_json::Value;
 
 static AUTOSIZE_ID: LazyLock<Id> = LazyLock::new(|| Id::new("clipboard-autosize"));
@@ -37,6 +37,71 @@ static SEARCH_ID: LazyLock<Id> = LazyLock::new(Id::unique);
 static NOTE_ID: LazyLock<Id> = LazyLock::new(Id::unique);
 
 const SHOT_APP: AppInfo = AppInfo::new(APP_ID, APP_NAME);
+const UPDATE_APP_WINDOW: update::UpdateApp = update::UpdateApp::new(
+    "clipboard",
+    Some("maprisma/clipboard"),
+    "Maprisma-Clipboard",
+    env!("CARGO_PKG_VERSION"),
+)
+.with_catalog_id("clipboard")
+.with_tray(false);
+const UPDATE_APP_APPLET: update::UpdateApp = update::UpdateApp::new(
+    "clipboard",
+    Some("maprisma/clipboard"),
+    "Maprisma-Clipboard",
+    env!("CARGO_PKG_VERSION"),
+)
+.with_catalog_id("clipboard")
+.with_tray(true);
+
+fn update_app_for(window_mode: bool) -> &'static update::UpdateApp {
+    if window_mode {
+        &UPDATE_APP_WINDOW
+    } else {
+        &UPDATE_APP_APPLET
+    }
+}
+
+struct UpdateState {
+    status: update::Status,
+    prefs: update::Prefs,
+    labels: update_ui::UpdateLabels,
+    menu_open: bool,
+    busy: bool,
+    progress: Option<update::Progress>,
+}
+
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self {
+            status: update::Status {
+                current: env!("CARGO_PKG_VERSION").into(),
+                latest: None,
+                skipped: None,
+                compat: update::Compat::default(),
+                mode: update::InstallMode::Unknown,
+                checked_at: None,
+                action: update::Action::None,
+                error: None,
+            },
+            prefs: update::Prefs::default(),
+            labels: update_ui::UpdateLabels::default(),
+            menu_open: false,
+            busy: false,
+            progress: None,
+        }
+    }
+}
+
+impl UpdateState {
+    fn load(app: &update::UpdateApp) -> Self {
+        Self {
+            status: update::load_status(app),
+            prefs: update::prefs(app),
+            ..Default::default()
+        }
+    }
+}
 const POPUP_WIDTH: f32 = 460.0;
 const POPUP_HEIGHT: f32 = 700.0;
 const POPUP_MAX_HEIGHT: f32 = 760.0;
@@ -585,6 +650,7 @@ struct Panel<const WINDOW_MODE: bool = false> {
     /// Window ticks since the place was last asked for, and the place last saved (Hyprland).
     position_ticks: u8,
     saved_position: Option<window_size::Position>,
+    update: UpdateState,
 }
 
 #[derive(Debug, Clone)]
@@ -634,6 +700,11 @@ enum Message {
     NoteInput(String),
     NoteDone,
     NoteSaved(Result<(), String>),
+    Update(Box<update_ui::UpdateMsg>),
+}
+
+fn update_msg(msg: update_ui::UpdateMsg) -> Message {
+    Message::Update(Box::new(msg))
 }
 
 fn off_thread<T: Send + 'static>(
@@ -851,6 +922,11 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
         self.corners_open = false;
         self.limit_open = false;
         self.confirm_clear = None;
+        self.update.menu_open = false;
+    }
+
+    fn update_app(&self) -> &'static update::UpdateApp {
+        update_app_for(self.window_mode)
     }
 
     fn close_popup(&mut self) -> Task<Message> {
@@ -939,7 +1015,7 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
             cosmic::widget::tooltip::Position::Bottom,
         );
 
-        row![
+        let mut head = row![
             svg_glyph(
                 if self.prefs.paused { GLYPH_PAUSED } else { GLYPH_CLIPBOARD },
                 28.0,
@@ -951,11 +1027,18 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
             pause_btn,
             clear_btn,
             clear_all_btn,
-            settings_btn,
         ]
         .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        if let Some(badge) = update_ui::header_button(
+            &self.update.status,
+            self.update.menu_open,
+            &self.update.labels,
+            update_msg,
+        ) {
+            head = head.push(badge);
+        }
+        head.push(settings_btn).into()
     }
 
     fn search_bar(&self) -> Element<'_, Message> {
@@ -1535,6 +1618,22 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
             page = page.push(dim(tr("Could not save the setting.")));
         }
 
+        page = page.push(divider::horizontal::default());
+        if let Some(ref progress) = self.update.progress {
+            page = page.push(update_ui::progress_view(
+                progress,
+                &self.update.labels,
+                update_msg,
+            ));
+        }
+        page = page.push(update_ui::settings_section(
+            &self.update.status,
+            &self.update.prefs,
+            self.update.busy,
+            &self.update.labels,
+            update_msg,
+        ));
+
         scrollable(container(page).padding([12, 16]))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -1543,6 +1642,23 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
 
     fn main_page(&self) -> Element<'_, Message> {
         let mut col = column![self.header(), divider::horizontal::default()].spacing(10);
+
+        if self.update.menu_open {
+            col = col.push(update_ui::header_menu(
+                &self.update.status,
+                self.update.busy,
+                &self.update.labels,
+                update_msg,
+            ));
+        }
+
+        if let Some(ref progress) = self.update.progress {
+            col = col.push(update_ui::progress_view(
+                progress,
+                &self.update.labels,
+                update_msg,
+            ));
+        }
 
         if self.delete_mode {
             col = col.push(
@@ -1620,6 +1736,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         let corners_val = corners_setting();
         let skin_val = skin_setting();
 
+        let update_app = update_app_for(flags.window_mode);
         let mut app = Self {
             core,
             window_mode: flags.window_mode,
@@ -1631,6 +1748,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
             shot_key: shot_key_setting(),
             corners: corners_val.clone(),
             skin: skin_val,
+            update: UpdateState::load(update_app),
             ..Default::default()
         };
 
@@ -1651,7 +1769,13 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         corners::set_current(&app.corners);
         app.rebuild_cached_theme();
 
-        let mut tasks = Vec::new();
+        let mut tasks = vec![Task::perform(
+            update_ui::check_if_due(update_app, false),
+            |status| match status {
+                Some(st) => cosmic::Action::App(update_msg(update_ui::UpdateMsg::CheckFinished(st))),
+                None => cosmic::Action::None,
+            },
+        )];
         if flags.window_mode {
             app.set_header_title(APP_NAME.into());
             if let Some(id) = app.core.main_window_id() {
@@ -1840,6 +1964,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 self.skin_open = false;
                 self.limit_open = false;
                 self.confirm_clear = None;
+                self.update.menu_open = false;
                 if !self.settings_open {
                     return text_input::focus(SEARCH_ID.clone());
                 }
@@ -2103,7 +2228,11 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                     shown,
                     note: self.shot.open(),
                     confirm: self.confirm_clear.is_some(),
-                    menus: self.lang_open || self.corners_open || self.skin_open || self.limit_open,
+                    menus: self.lang_open
+                        || self.corners_open
+                        || self.skin_open
+                        || self.limit_open
+                        || self.update.menu_open,
                     settings: self.settings_open,
                     has_query: !self.query.is_empty(),
                 }) {
@@ -2114,6 +2243,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                         self.corners_open = false;
                         self.skin_open = false;
                         self.limit_open = false;
+                        self.update.menu_open = false;
                     }
                     EscStep::Back => {
                         self.settings_open = false;
@@ -2142,6 +2272,115 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                     return self.shot_popup_closed();
                 }
             }
+            Message::Update(msg) => match *msg {
+                update_ui::UpdateMsg::ToggleMenu => {
+                    self.update.menu_open = !self.update.menu_open;
+                }
+                update_ui::UpdateMsg::Check => {
+                    if !self.update.busy {
+                        self.update.busy = true;
+                        self.update.progress = Some(update::Progress::Checking);
+                        let app = self.update_app();
+                        return Task::perform(update_ui::check_if_due(app, true), move |status| {
+                            cosmic::Action::App(update_msg(
+                                update_ui::UpdateMsg::CheckFinished(
+                                    status.unwrap_or_else(|| update::load_status(app)),
+                                ),
+                            ))
+                        });
+                    }
+                }
+                update_ui::UpdateMsg::UpdateNow => {
+                    if !self.update.busy {
+                        self.update.busy = true;
+                        self.update.menu_open = false;
+                        self.update.progress = Some(update::Progress::Checking);
+                        let app = self.update_app();
+                        return update_ui::run_update_task(app, |m| {
+                            cosmic::Action::App(update_msg(m))
+                        });
+                    }
+                }
+                update_ui::UpdateMsg::UpdateViaSettings => {
+                    self.update.menu_open = false;
+                    if let Err(err) = update::launch_settings_update(self.update_app().id) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::OpenReleaseNotes => {
+                    let url = self
+                        .update
+                        .status
+                        .latest
+                        .as_ref()
+                        .map(|r| r.release_url.clone())
+                        .or_else(|| {
+                            self.update_app()
+                                .validated_repo()
+                                .map(|repo| format!("https://github.com/{repo}/releases"))
+                        });
+                    if let Some(url) = url
+                        && let Err(err) = update::open_url(&url)
+                    {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::OpenSettings => {
+                    self.update.menu_open = false;
+                    self.settings_open = true;
+                    self.lang_open = false;
+                    self.corners_open = false;
+                    self.skin_open = false;
+                    self.limit_open = false;
+                    self.confirm_clear = None;
+                }
+                update_ui::UpdateMsg::SetSchedule(schedule) => {
+                    self.update.prefs.schedule = schedule;
+                    if let Err(err) = update::set_prefs(self.update_app(), self.update.prefs) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    }
+                }
+                update_ui::UpdateMsg::SetCompat(compat) => {
+                    self.update.prefs.compat = compat;
+                    if let Err(err) = update::set_prefs(self.update_app(), self.update.prefs) {
+                        self.update.progress = Some(update::Progress::Failed(err.to_string()));
+                    } else {
+                        self.update.status = update::load_status(self.update_app());
+                    }
+                }
+                update_ui::UpdateMsg::CheckFinished(status) => {
+                    self.update.busy = false;
+                    if matches!(self.update.progress, Some(update::Progress::Checking)) {
+                        self.update.progress = None;
+                    }
+                    self.update.status = status;
+                }
+                update_ui::UpdateMsg::Progress(progress) => {
+                    self.update.progress = Some(progress);
+                }
+                update_ui::UpdateMsg::UpdateFinished(result) => {
+                    self.update.busy = false;
+                    match result {
+                        Ok(restart) => {
+                            self.update.progress = Some(update::Progress::Restarting);
+                            match update::relaunch(&restart) {
+                                Ok(()) => return self.shutdown(),
+                                Err(err) => {
+                                    self.update.progress =
+                                        Some(update::Progress::Failed(err.to_string()));
+                                }
+                            }
+                        }
+                        Err(reason) => {
+                            self.update.progress = Some(update::Progress::Failed(reason));
+                        }
+                    }
+                }
+                update_ui::UpdateMsg::DismissError => {
+                    self.update.progress = None;
+                    self.update.status.error = None;
+                }
+            },
             Message::TogglePopup => {
                 if self.window_mode {
                     return Task::none();

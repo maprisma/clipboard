@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-clipboard"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "image",
  "libcosmic",
@@ -3286,13 +3286,14 @@ dependencies = [
 
 [[package]]
 name = "maprisma-kit"
-version = "0.1.0"
-source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.1.0#16dd2958c70630286a1d04518b3d5589ac7d0eaa"
+version = "0.3.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.3.0#d085a72e9be2a49260ed9487036392e4c5f50dc5"
 dependencies = [
  "libc",
  "libcosmic",
  "png 0.18.1",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "zbus",
 ]
