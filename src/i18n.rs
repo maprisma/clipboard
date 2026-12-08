@@ -2,8 +2,13 @@
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::{LazyLock, RwLock},
+    sync::{
+        LazyLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+use crate::stamp::{Stamp, stamp};
 
 pub const LANGUAGES: [(&str, &str); 8] = [
     ("en", "English"),
@@ -19,7 +24,10 @@ pub const LANGUAGES: [(&str, &str); 8] = [
 static CATALOGS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../translations/bundled.json")).expect("bundled catalogs")
 });
-static CONFIG_CACHE: RwLock<Option<(PathBuf, Value)>> = RwLock::new(None);
+/// config.json as last read: its path, its stat stamp then, and its content.
+static CONFIG_CACHE: RwLock<Option<(PathBuf, Stamp, Value)>> = RwLock::new(None);
+/// Counts changes of the cached preferences (a reload that found other content, or a write).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static SYSTEM_LANG: LazyLock<&'static str> = LazyLock::new(system);
 
 #[cfg(test)]
@@ -54,28 +62,53 @@ fn read_disk(p: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Reads config.json once from disk and updates the in-memory preference cache.
-pub fn reload_prefs() {
+/// Brings the in-memory preference cache up to date with config.json: the file is read (and
+/// parsed) only when its stat stamp (device, inode, size, mtime ns) changed since the last read.
+/// Returns whether the cached preferences changed.
+pub fn reload_prefs() -> bool {
     let p = config_path();
+    let now = stamp(&p);
+    {
+        let guard = CONFIG_CACHE.read().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_path, seen, _)) = guard.as_ref()
+            && *cached_path == p
+            && *seen == now
+        {
+            return false;
+        }
+    }
     let val = read_disk(&p);
     let mut guard = CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    *guard = Some((p, val));
+    let changed = !matches!(guard.as_ref(), Some((cached_path, _, old)) if *cached_path == p && *old == val);
+    *guard = Some((p, now, val));
+    if changed {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+    changed
+}
+
+/// Goes up whenever the cached preferences change (see [`reload_prefs`] and [`write_pref`]), so
+/// a caller can re-derive its settings only then.
+pub fn prefs_generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
 }
 
 fn with_cached_config<T>(f: impl FnOnce(&Value) -> T) -> T {
     let p = config_path();
     {
         let guard = CONFIG_CACHE.read().unwrap_or_else(|e| e.into_inner());
-        if let Some((cached_path, val)) = guard.as_ref()
+        if let Some((cached_path, _, val)) = guard.as_ref()
             && *cached_path == p
         {
             return f(val);
         }
     }
+    let now = stamp(&p);
     let val = read_disk(&p);
     let out = f(&val);
     let mut guard = CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    *guard = Some((p, val));
+    *guard = Some((p, now, val));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     out
 }
 
@@ -126,8 +159,10 @@ pub fn write_pref(key: &str, value: Option<Value>) -> std::io::Result<()> {
     }
     let data = serde_json::to_string_pretty(&config)? + "\n";
     crate::write_atomic(&path, data.as_bytes())?;
+    let now = stamp(&path);
     let mut guard = CONFIG_CACHE.write().unwrap_or_else(|e| e.into_inner());
-    *guard = Some((path, config));
+    *guard = Some((path, now, config));
+    GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
 
@@ -261,5 +296,47 @@ mod tests {
         write_pref("corners", None).unwrap();
         assert_eq!(read_pref("corners"), None);
         assert_eq!(setting(), "fr");
+    }
+
+    #[test]
+    fn reload_reads_only_after_the_file_changed() {
+        struct PathGuard(PathBuf);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                TEST_PATH.with(|cell| *cell.borrow_mut() = None);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("clip-i18n-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.json");
+        let _guard = PathGuard(dir.clone());
+        TEST_PATH.with(|cell| *cell.borrow_mut() = Some(cfg.clone()));
+
+        std::fs::write(&cfg, r#"{"corners":"square"}"#).unwrap();
+        reload_prefs();
+        assert_eq!(read_pref("corners"), Some(serde_json::json!("square")));
+        // Unchanged file: no read, no change reported.
+        assert!(!reload_prefs());
+        assert!(!reload_prefs());
+        // Other content swapped in atomically (same size, new inode): seen at the next reload.
+        let tmp = dir.join("config.tmp");
+        std::fs::write(&tmp, r#"{"corners":"slight"}"#).unwrap();
+        std::fs::rename(&tmp, &cfg).unwrap();
+        let generation = prefs_generation();
+        assert!(reload_prefs());
+        assert!(prefs_generation() > generation);
+        assert_eq!(read_pref("corners"), Some(serde_json::json!("slight")));
+        assert!(!reload_prefs());
+        // A write of our own bumps the generation without a later reload reporting it again.
+        let generation = prefs_generation();
+        write_pref("corners", Some(serde_json::json!("rounded"))).unwrap();
+        assert!(prefs_generation() > generation);
+        assert!(!reload_prefs());
+        // The file is gone: defaults.
+        std::fs::remove_file(&cfg).unwrap();
+        assert!(reload_prefs());
+        assert_eq!(read_pref("corners"), None);
     }
 }

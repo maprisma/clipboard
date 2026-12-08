@@ -3,7 +3,6 @@ mod drag;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime};
 
 use cosmic::app::{Core, Task};
@@ -667,9 +666,11 @@ struct Panel<const WINDOW_MODE: bool = false> {
     shot: shot::Phase,
     capturing: bool,
     resize: window_size::Debounce,
-    /// Window ticks since the place was last asked for, and the place last saved (Hyprland).
-    position_ticks: u8,
+    /// A place request is running, and the place last saved (Hyprland).
+    position_asking: bool,
     saved_position: Option<window_size::Position>,
+    /// `i18n::prefs_generation()` when prefs, skin and corners were last derived.
+    prefs_generation: u64,
     update: UpdateState,
 }
 
@@ -678,7 +679,14 @@ enum Message {
     TogglePopup,
     CloseRequested(window::Id),
     Rectangle(RectangleUpdate<u32>),
-    WindowTick,
+    /// The tray asked the `--window` window to close.
+    CloseWindow,
+    /// A resize may have settled: save the size.
+    SaveSize,
+    /// Every 2 s in `--window`: ask Hyprland where the window is (off the UI thread).
+    PositionTick,
+    PositionRead(Option<window_size::Position>),
+    LookRefreshed(bool),
     PollTick,
     SearchChanged(String),
     ClearSearch,
@@ -900,7 +908,12 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
     /// changed. Asked when the window closes and every couple of seconds while it is open, so a
     /// move is kept even when the window is not closed normally.
     fn save_position(&mut self) {
-        let Some(position) = window_size::current_position() else { return };
+        let position = maprisma_clipboard::hypr::current_position();
+        self.store_position(position);
+    }
+
+    fn store_position(&mut self, position: Option<window_size::Position>) {
+        let Some(position) = position else { return };
         if self.saved_position == Some(position) {
             return;
         }
@@ -1750,6 +1763,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         let mut core = core;
         look::solid(&mut core);
         let dir = data_dir();
+        let prefs_generation = i18n::prefs_generation();
         let prefs = load_prefs();
         let store = ClipboardStore::load_or_migrate(&dir, prefs.max_items);
         let last_mtime = ClipboardStore::history_mtime(&dir);
@@ -1765,6 +1779,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
             store,
             last_mtime,
             prefs,
+            prefs_generation,
             shot_key: shot_key_setting(),
             corners: corners_val.clone(),
             skin: skin_val,
@@ -1830,7 +1845,25 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         if !self.window_mode {
             subs.push(rectangle_tracker_subscription(0).map(|u| Message::Rectangle(u.1)));
         } else {
-            subs.push(cosmic::iced::time::every(Duration::from_millis(250)).map(|_| Message::WindowTick));
+            subs.push(Subscription::run_with("window-close", |_| {
+                cosmic::iced::stream::channel(1, |mut output: cosmic::iced::futures::channel::mpsc::Sender<Message>| async move {
+                    use cosmic::iced::futures::SinkExt;
+                    let mut rx = CLOSE_WINDOW.subscribe();
+                    loop {
+                        if *rx.borrow_and_update() {
+                            let _ = output.send(Message::CloseWindow).await;
+                        }
+                        if rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                })
+            }));
+            if self.resize.waiting() {
+                subs.push(cosmic::iced::time::every(Duration::from_millis(100)).map(|_| Message::SaveSize));
+            }
+            // The first ask waits until the restore has moved the window.
+            subs.push(cosmic::iced::time::every(Duration::from_secs(2)).map(|_| Message::PositionTick));
         }
         if self.shown() {
             subs.push(cosmic::iced::time::every(Duration::from_millis(500)).map(|_| Message::PollTick));
@@ -2144,19 +2177,22 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 if self.copied_toast_until.is_some_and(|t| Instant::now() >= t) {
                     self.copied_toast_until = None;
                 }
+                // config.json is read again only after it changed (stat stamp), and prefs, skin and
+                // corners derived again only when the cached preferences changed.
                 i18n::reload_prefs();
-                self.prefs = load_prefs();
+                let generation = i18n::prefs_generation();
                 let mut restyle = false;
-                let new_skin = skin_setting();
-                let new_corners = corners_setting();
-                if new_skin != self.skin || new_corners != self.corners {
-                    self.skin = new_skin;
-                    self.corners = new_corners;
-                    corners::set_current(&self.corners);
-                    restyle = true;
-                }
-                if look::refresh() {
-                    restyle = true;
+                if generation != self.prefs_generation {
+                    self.prefs_generation = generation;
+                    self.prefs = load_prefs();
+                    let new_skin = skin_setting();
+                    let new_corners = corners_setting();
+                    if new_skin != self.skin || new_corners != self.corners {
+                        self.skin = new_skin;
+                        self.corners = new_corners;
+                        corners::set_current(&self.corners);
+                        restyle = true;
+                    }
                 }
                 if restyle {
                     self.rebuild_cached_theme();
@@ -2165,27 +2201,39 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 if mtime != self.last_mtime {
                     self.reload_store();
                 }
+                // The desktop's look: checked off the UI thread when due, see LookRefreshed.
+                let look = look::refresh_task(Message::LookRefreshed);
                 if restyle && self.window_mode {
-                    return self.apply_window_theme();
+                    return Task::batch([self.apply_window_theme(), look]);
+                }
+                return look;
+            }
+            Message::LookRefreshed(changed) => {
+                if changed {
+                    self.rebuild_cached_theme();
+                    if self.window_mode {
+                        return self.apply_window_theme();
+                    }
                 }
             }
-            Message::WindowTick => {
-                if CLOSE_WINDOW.swap(false, Ordering::Relaxed) {
-                    return self.shutdown();
-                }
+            Message::CloseWindow => {
+                CLOSE_WINDOW.send_replace(false);
+                return self.shutdown();
+            }
+            Message::SaveSize => {
                 if self.resize.waiting() {
                     self.save_size(false);
                 }
-                // Every 2 s (8 × 250 ms); the first ask waits until the restore has moved the window.
-                self.position_ticks = self.position_ticks.saturating_add(1);
-                if self.position_ticks >= 8 {
-                    self.position_ticks = 0;
-                    self.save_position();
+            }
+            Message::PositionTick => {
+                if self.window_mode && !self.position_asking {
+                    self.position_asking = true;
+                    return off_thread(maprisma_clipboard::hypr::current_position, Message::PositionRead);
                 }
-                if look::refresh() {
-                    self.rebuild_cached_theme();
-                    if self.window_mode { return self.apply_window_theme(); }
-                }
+            }
+            Message::PositionRead(position) => {
+                self.position_asking = false;
+                self.store_position(position);
             }
             Message::ShotKey(id) => {
                 let shown = if self.window_mode {

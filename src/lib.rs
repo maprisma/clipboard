@@ -1,7 +1,8 @@
 //! Maprisma Clipboard: fast, local Wayland clipboard manager for COSMIC (panel applet),
 //! KDE Plasma and Hyprland (tray + standalone `--window`).
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 
 pub const APP_NAME: &str = "Maprisma Clipboard";
 pub mod skin;
@@ -12,14 +13,17 @@ pub const ICON_PAUSED: &str = "clipboard-paused-symbolic";
 pub const WINDOW_BUS: &str = "io.github.ubruckhaus.CosmicMaprismaClipboard.Window";
 pub const TRAY_BUS: &str = "io.github.ubruckhaus.CosmicMaprismaClipboard.Tray";
 
-pub static CLOSE_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Set when the tray asks the `--window` window to close (D-Bus `Close`); the window follows it
+/// with a subscription instead of polling.
+pub static CLOSE_WINDOW: LazyLock<tokio::sync::watch::Sender<bool>> =
+    LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
 pub struct WindowControl;
 
 #[zbus::interface(name = "io.github.ubruckhaus.CosmicMaprismaClipboard.Window")]
 impl WindowControl {
     fn close(&self) {
-        CLOSE_WINDOW.store(true, Ordering::Relaxed);
+        CLOSE_WINDOW.send_replace(true);
     }
 }
 
@@ -146,3 +150,5 @@ pub fn load_prefs() -> AppPrefs {
 pub mod clipboard;
 pub mod i18n;
 pub mod store;
+pub mod hypr;
+pub mod stamp;
