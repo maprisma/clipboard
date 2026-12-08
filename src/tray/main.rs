@@ -1,5 +1,6 @@
 //! KDE / Hyprland StatusNotifierItem bar icon + background Wayland clipboard watcher.
 mod model;
+mod watch;
 use maprisma_kit::present;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -365,7 +366,7 @@ async fn refresh_state(
     }
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = data_dir();
     let prefs = load_prefs();
@@ -409,45 +410,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     }
 
-    // Register with StatusNotifierWatcher (handles Plasma/Waybar/Maprisma Shell restarts too).
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let dbus = zbus::fdo::DBusProxy::new(&watcher_connection).await;
-            let owner = match dbus {
-                Ok(p) => p
-                    .get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap())
-                    .await
-                    .ok()
-                    .map(|s| s.to_string())
-                    .unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered {
-                if let Ok(proxy) = zbus::Proxy::new(
-                    &watcher_connection,
-                    owner.as_str(),
-                    "/StatusNotifierWatcher",
-                    "org.kde.StatusNotifierWatcher",
-                )
-                .await
-                    && proxy
-                        .call::<_, _, ()>(
-                            "RegisterStatusNotifierItem",
-                            &(TRAY_BUS,),
-                        )
-                        .await
-                        .is_ok()
-                {
-                    registered = owner;
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    // Registers now and again whenever a StatusNotifierWatcher appears (Plasma starting after
+    // us, panel or shell restarts), driven by NameOwnerChanged instead of polling.
+    tokio::spawn(watch::keep_registered(connection.clone(), TRAY_BUS));
 
     // Continuous Wayland clipboard watcher
     let (clip_tx, mut clip_rx) = mpsc::unbounded_channel();
