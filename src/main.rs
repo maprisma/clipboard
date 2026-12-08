@@ -1863,7 +1863,10 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 subs.push(cosmic::iced::time::every(Duration::from_millis(100)).map(|_| Message::SaveSize));
             }
             // The first ask waits until the restore has moved the window.
-            subs.push(cosmic::iced::time::every(Duration::from_secs(2)).map(|_| Message::PositionTick));
+            // Only Hyprland reports floating window positions; elsewhere there is nothing to ask.
+            if maprisma_kit::desktop::desktop() == maprisma_kit::desktop::Desktop::Hyprland {
+                subs.push(cosmic::iced::time::every(Duration::from_secs(2)).map(|_| Message::PositionTick));
+            }
         }
         if self.shown() {
             subs.push(cosmic::iced::time::every(Duration::from_millis(500)).map(|_| Message::PollTick));
@@ -2228,7 +2231,11 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
             Message::PositionTick => {
                 if self.window_mode && !self.position_asking {
                     self.position_asking = true;
-                    return off_thread(maprisma_clipboard::hypr::current_position, Message::PositionRead);
+                    // A panicking ask must still clear `position_asking`, or saving stops for good.
+                    return off_thread(
+                        || std::panic::catch_unwind(maprisma_clipboard::hypr::current_position).ok().flatten(),
+                        Message::PositionRead,
+                    );
                 }
             }
             Message::PositionRead(position) => {
