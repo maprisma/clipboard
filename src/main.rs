@@ -23,9 +23,8 @@ use maprisma_clipboard::store::{
 use maprisma_clipboard::{
     APP_ID, APP_NAME, AppPrefs, CLOSE_WINDOW, HISTORY_LIMITS, TRAY_BUS, WINDOW_APP_ID, WINDOW_BUS, WindowControl,
     clipboard, data_dir, load_prefs,
-    skin::{SKIN_KEY, SKINS, normalize_skin, skin_label, skin_style},
 };
-use maprisma_kit::{AppInfo, corners, look, shot, update, update_ui, window_size};
+use maprisma_kit::{AppInfo, corners, look, shot, skin, update, update_ui, window_size};
 use serde_json::Value;
 
 static AUTOSIZE_ID: LazyLock<Id> = LazyLock::new(|| Id::new("clipboard-autosize"));
@@ -356,19 +355,6 @@ fn card_r() -> f32 {
     corners::now().radius
 }
 
-fn with_alpha(mut color: Color, alpha: f32) -> Color {
-    color.a = alpha;
-    color
-}
-
-fn active_theme(skin: &str, corners_choice: &str) -> Option<cosmic::Theme> {
-    if let Some(st) = skin_style(skin) {
-        Some(look::theme_from(&st.palette(), Some(corners::radius(corners_choice, corners::desktop_radius()))))
-    } else {
-        corners::theme(corners_choice)
-    }
-}
-
 fn notice(warn: bool) -> theme::Container<'static> {
     theme::Container::custom(move |theme: &cosmic::Theme| {
         let color = if warn {
@@ -393,14 +379,14 @@ fn notice(warn: bool) -> theme::Container<'static> {
 }
 
 fn card_box(selected: bool, skin: &str) -> theme::Container<'static> {
-    let skin_st = skin_style(skin);
+    let skin_st = skin::style(skin);
     theme::Container::custom(move |theme: &cosmic::Theme| {
         let c = theme.cosmic();
         if let Some(st) = skin_st {
             let (bg, edge) = if selected {
-                (with_alpha(st.accent, 0.24), with_alpha(st.border_tint, 0.48))
+                (skin::alpha(st.accent, 0.24), skin::alpha(st.border_tint, 0.48))
             } else {
-                (with_alpha(st.bg_tint, 0.28), with_alpha(st.border_tint, 0.48))
+                (skin::alpha(st.bg_tint, 0.28), skin::alpha(st.border_tint, 0.48))
             };
             return iced_container::Style {
                 background: Some(Background::Color(bg)),
@@ -441,12 +427,12 @@ fn card_box(selected: bool, skin: &str) -> theme::Container<'static> {
 }
 
 fn inspector_box(skin: &str) -> theme::Container<'static> {
-    let skin_st = skin_style(skin);
+    let skin_st = skin::style(skin);
     theme::Container::custom(move |theme: &cosmic::Theme| {
         if let Some(st) = skin_st {
             return iced_container::Style {
-                background: Some(Background::Color(with_alpha(st.bg_tint, 0.22))),
-                border: Border { radius: card_r().into(), width: 1.0, color: with_alpha(st.border_tint, 0.40) },
+                background: Some(Background::Color(skin::alpha(st.bg_tint, 0.22))),
+                border: Border { radius: card_r().into(), width: 1.0, color: skin::alpha(st.border_tint, 0.40) },
                 ..Default::default()
             };
         }
@@ -489,12 +475,12 @@ fn swatch_box(color: ColorRgba, radius: f32) -> theme::Container<'static> {
 }
 
 fn badge_pill(accent: bool, skin: &str) -> theme::Container<'static> {
-    let skin_st = skin_style(skin);
+    let skin_st = skin::style(skin);
     theme::Container::custom(move |theme: &cosmic::Theme| {
         if let Some(st) = skin_st {
             return iced_container::Style {
-                background: Some(Background::Color(with_alpha(st.accent, 0.24))),
-                border: Border { radius: small_r().into(), width: 1.0, color: with_alpha(st.border_tint, 0.48) },
+                background: Some(Background::Color(skin::alpha(st.accent, 0.24))),
+                border: Border { radius: small_r().into(), width: 1.0, color: skin::alpha(st.border_tint, 0.48) },
                 ..Default::default()
             };
         }
@@ -516,11 +502,11 @@ fn badge_pill(accent: bool, skin: &str) -> theme::Container<'static> {
 }
 
 fn filter_chip_style(skin: &str) -> theme::Container<'static> {
-    let skin_st = skin_style(skin);
+    let skin_st = skin::style(skin);
     theme::Container::custom(move |_| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(with_alpha(st.accent, 0.24))),
-            border: Border { radius: corners::now().pill.into(), width: 1.0, color: with_alpha(st.border_tint, 0.48) },
+            background: Some(Background::Color(skin::alpha(st.accent, 0.24))),
+            border: Border { radius: corners::now().pill.into(), width: 1.0, color: skin::alpha(st.border_tint, 0.48) },
             ..Default::default()
         },
         None => iced_container::Style::default(),
@@ -528,11 +514,11 @@ fn filter_chip_style(skin: &str) -> theme::Container<'static> {
 }
 
 fn segmented_bar_style(skin: &str) -> theme::Container<'static> {
-    let skin_st = skin_style(skin);
+    let skin_st = skin::style(skin);
     theme::Container::custom(move |_| match skin_st {
         Some(st) => iced_container::Style {
-            background: Some(Background::Color(with_alpha(st.bg_tint, 0.28))),
-            border: Border { radius: small_r().into(), width: st.border_width, color: with_alpha(st.border_tint, 0.48) },
+            background: Some(Background::Color(skin::alpha(st.bg_tint, 0.28))),
+            border: Border { radius: small_r().into(), width: st.border_width, color: skin::alpha(st.border_tint, 0.48) },
             ..Default::default()
         },
         None => iced_container::Style::default(),
@@ -581,9 +567,9 @@ fn list_item<'a>(label: String, chosen: bool, message: Message) -> Element<'a, M
 }
 
 fn skin_item<'a>(skin: &str, chosen: bool) -> Element<'a, Message> {
-    let label = skin_label(skin);
+    let label = skin::label(skin, tr);
     let label = if chosen { format!("✓ {label}") } else { label };
-    let content: Element<Message> = if let Some(st) = skin_style(skin) {
+    let content: Element<Message> = if let Some(st) = skin::style(skin) {
         let dot = container(space::horizontal())
             .width(Length::Fixed(10.0))
             .height(Length::Fixed(10.0))
@@ -758,12 +744,12 @@ fn corners_setting() -> String {
 }
 
 fn skin_setting() -> String {
-    normalize_skin(i18n::read_pref(SKIN_KEY).as_ref().and_then(Value::as_str).unwrap_or("")).to_string()
+    skin::normalize(i18n::read_pref(skin::KEY).as_ref().and_then(Value::as_str).unwrap_or("")).to_string()
 }
 
 impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
     fn rebuild_cached_theme(&mut self) {
-        self.cached_theme = active_theme(&self.skin, &self.corners);
+        self.cached_theme = skin::theme(&self.skin, &self.corners);
     }
 
     fn apply_window_theme(&self) -> Task<Message> {
@@ -1116,14 +1102,14 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
                 button::standard(label)
             };
             let btn = btn.padding([4, 8]).on_press(Message::SetFilter(f));
-            if skin_style(&self.skin).is_some() {
+            if skin::style(&self.skin).is_some() {
                 chips.push(container(btn).class(filter_chip_style(&self.skin)).into());
             } else {
                 chips.push(btn.into());
             }
         }
         let bar = flex_row(chips).spacing(6);
-        if skin_style(&self.skin).is_some() {
+        if skin::style(&self.skin).is_some() {
             container(bar).padding(4).class(segmented_bar_style(&self.skin)).into()
         } else {
             bar.into()
@@ -1580,12 +1566,12 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
 
         page = page.push(setting_row(
             tr("App skin"),
-            drop_button(skin_label(&self.skin), self.skin_open, Some(Message::ToggleSkin)),
+            drop_button(skin::label(&self.skin, tr), self.skin_open, Some(Message::ToggleSkin)),
         ));
         page = page.push(dim(tr("Visual accent for cards and borders; Native keeps your desktop theme untouched.")));
         if self.skin_open {
             let mut list = column![];
-            for skin in SKINS {
+            for skin in skin::SKINS {
                 list = list.push(skin_item(skin, self.skin == skin));
             }
             page = page.push(list);
@@ -2061,9 +2047,9 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 self.skin_open = next;
             }
             Message::SetSkin(skin) => {
-                let skin = normalize_skin(&skin);
+                let skin = skin::normalize(&skin);
                 let value = (skin != "native").then(|| Value::from(skin));
-                self.setting_error = i18n::write_pref(SKIN_KEY, value).is_err();
+                self.setting_error = i18n::write_pref(skin::KEY, value).is_err();
                 self.skin = skin.to_string();
                 self.skin_open = false;
                 self.rebuild_cached_theme();
@@ -2496,7 +2482,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         }
         match self.cached_theme.clone() {
             Some(theme) => {
-                let inner: Element<Message> = if skin_style(&self.skin).is_some() {
+                let inner: Element<Message> = if skin::style(&self.skin).is_some() {
                     let bg = Color::from(theme.cosmic().bg_color());
                     let fg = Color::from(theme.cosmic().on_bg_color());
                     container(self.popup_content())
