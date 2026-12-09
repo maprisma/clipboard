@@ -59,6 +59,8 @@ EOF
 # Autostart tray + background clipboard watcher on KDE & Hyprland
 autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
 install -d "$autostart"
+# A tray the user hid (Maprisma Settings › Bar adds Hidden=true) stays hidden.
+hidden=0; grep -qsx Hidden=true "$autostart/$id.Tray.desktop" && hidden=1
 cat > "$autostart/$id.Tray.desktop" <<EOF
 [Desktop Entry]
 Type=Application
@@ -75,6 +77,7 @@ Icon=$id-symbolic
 Terminal=false
 OnlyShowIn=KDE;Hyprland;
 EOF
+if (( hidden )); then echo Hidden=true >> "$autostart/$id.Tray.desktop"; fi
 
 gtk-update-icon-cache -q -t "$data/icons/hicolor" 2>/dev/null || true
 echo "Installed Maprisma Clipboard. On COSMIC add “Maprisma Clipboard” in Settings › Desktop › Panel › Applets."
