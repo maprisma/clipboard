@@ -7,14 +7,15 @@ description = "Fast, local Wayland clipboard manager with bar icon, image previe
 
 [dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-maprisma-kit = { git = "https://github.com/maprisma/maprisma-kit-rs", tag = "v0.3.1" }
+# DEV ONLY until kit v0.4.0 is tagged: becomes git + tag = "v0.4.0" at release.
+maprisma-kit = { path = "../maprisma-kit-rs" }
+maprisma-kit-tray = { path = "../maprisma-kit-rs/tray" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "rt-multi-thread", "sync"] }
 wl-clipboard-rs = "0.9"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-futures-util = { version = "0.3", default-features = false }
 
 [[bin]]
 name = "maprisma-clipboard"
