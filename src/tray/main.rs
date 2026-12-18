@@ -185,6 +185,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }).await;
                         menu = refresh_state(&tray, &mut ids, &dir, false).await;
                     }
+                    Action::ClearAll => {
+                        let d = dir.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let mut store = ClipboardStore::load_from(&d);
+                            store.clear_all(Some(&d));
+                            let _ = store.save_to(&d);
+                        }).await;
+                        menu = refresh_state(&tray, &mut ids, &dir, false).await;
+                    }
                     Action::Language(idx) => {
                         let list = choices();
                         let mut err = false;
@@ -226,6 +235,7 @@ mod tests {
         assert_eq!(action_of(Event::Menu(1), &ours, &none), Some(Action::Open));
         assert_eq!(action_of(Event::Menu(2), &ours, &none), Some(Action::TogglePause));
         assert_eq!(action_of(Event::Menu(31), &ours, &none), Some(Action::ClearUnpinned));
+        assert_eq!(action_of(Event::Menu(32), &ours, &none), Some(Action::ClearAll));
         assert_eq!(action_of(Event::Menu(100), &ours, &none), Some(Action::Language(0)));
         assert_eq!(action_of(Event::Menu(51), &ours, &none), Some(Action::Quit));
         assert_eq!(action_of(Event::Menu(20), &ours, &none), None);

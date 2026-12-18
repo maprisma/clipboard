@@ -9,6 +9,7 @@ pub enum Action {
     TogglePause,
     CopyClip(String),
     ClearUnpinned,
+    ClearAll,
     Language(usize),
     Quit,
 }
@@ -111,6 +112,7 @@ pub fn menu(entries: &[ClipEntry], paused: bool, lang_error: bool) -> Item {
 
     children.push(sep(30));
     children.push(item(31, tr("Clear unpinned"), Some(Action::ClearUnpinned)));
+    children.push(item(32, tr("Clear all history"), Some(Action::ClearAll)));
 
     let mut languages = item(40, tr("Language"), None);
     languages.children = choices()
@@ -159,6 +161,7 @@ mod tests {
         assert_eq!(m.activate(2), Some(Action::TogglePause));
         assert_eq!(m.activate(20), Some(Action::CopyClip("abc123".into())));
         assert_eq!(m.activate(31), Some(Action::ClearUnpinned));
+        assert_eq!(m.activate(32), Some(Action::ClearAll));
         assert_eq!(m.activate(100), Some(Action::Language(0)));
         assert_eq!(m.activate(51), Some(Action::Quit));
         assert!(m.find(20).unwrap().label.contains("Hello Maprisma"));
