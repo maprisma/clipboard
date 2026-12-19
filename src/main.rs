@@ -645,6 +645,7 @@ struct Panel<const WINDOW_MODE: bool = false> {
     skin_open: bool,
     limit_open: bool,
     corners: String,
+    app_skin: String,
     skin: String,
     cached_theme: Option<cosmic::Theme>,
     shot_key: bool,
@@ -744,7 +745,7 @@ fn corners_setting() -> String {
 }
 
 fn skin_setting() -> String {
-    skin::normalize(i18n::read_pref(skin::KEY).as_ref().and_then(Value::as_str).unwrap_or("")).to_string()
+    skin::normalize_app(i18n::read_pref(skin::KEY).as_ref().and_then(Value::as_str)).to_string()
 }
 
 impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
@@ -1566,13 +1567,13 @@ impl<const WINDOW_MODE: bool> Panel<WINDOW_MODE> {
 
         page = page.push(setting_row(
             tr("App skin"),
-            drop_button(skin::label(&self.skin, tr), self.skin_open, Some(Message::ToggleSkin)),
+            drop_button(skin::label(&self.app_skin, tr), self.skin_open, Some(Message::ToggleSkin)),
         ));
         page = page.push(dim(tr("Visual accent for cards and borders; Native keeps your desktop theme untouched.")));
         if self.skin_open {
             let mut list = column![];
-            for skin in skin::SKINS {
-                list = list.push(skin_item(skin, self.skin == skin));
+            for skin in skin::APP_SKINS {
+                list = list.push(skin_item(skin, self.app_skin == skin));
             }
             page = page.push(list);
         }
@@ -1754,7 +1755,8 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
         let store = ClipboardStore::load_or_migrate(&dir, prefs.max_items);
         let last_mtime = ClipboardStore::history_mtime(&dir);
         let corners_val = corners_setting();
-        let skin_val = skin_setting();
+        let app_skin = skin_setting();
+        let skin_val = skin::resolve_app_skin(Some(&app_skin)).to_string();
 
         let update_app = update_app_for(flags.window_mode);
         let mut app = Self {
@@ -1768,6 +1770,7 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
             prefs_generation,
             shot_key: shot_key_setting(),
             corners: corners_val.clone(),
+            app_skin,
             skin: skin_val,
             update: UpdateState::load(update_app),
             ..Default::default()
@@ -2047,10 +2050,11 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 self.skin_open = next;
             }
             Message::SetSkin(skin) => {
-                let skin = skin::normalize(&skin);
-                let value = (skin != "native").then(|| Value::from(skin));
+                let app_skin = skin::normalize_app(Some(&skin));
+                let value = (app_skin != skin::FOLLOW).then(|| Value::from(app_skin));
                 self.setting_error = i18n::write_pref(skin::KEY, value).is_err();
-                self.skin = skin.to_string();
+                self.app_skin = app_skin.to_string();
+                self.skin = skin::resolve_app_skin(Some(app_skin)).to_string();
                 self.skin_open = false;
                 self.rebuild_cached_theme();
                 if self.window_mode { return self.apply_window_theme(); }
@@ -2174,7 +2178,9 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 if generation != self.prefs_generation {
                     self.prefs_generation = generation;
                     self.prefs = load_prefs();
-                    let new_skin = skin_setting();
+                    let new_app_skin = skin_setting();
+                    self.app_skin = new_app_skin;
+                    let new_skin = skin::resolve_app_skin(Some(&self.app_skin)).to_string();
                     let new_corners = corners_setting();
                     if new_skin != self.skin || new_corners != self.corners {
                         self.skin = new_skin;
@@ -2198,7 +2204,12 @@ impl<const WINDOW_MODE: bool> cosmic::Application for Panel<WINDOW_MODE> {
                 return look;
             }
             Message::LookRefreshed(changed) => {
-                if changed {
+                let skin = skin::resolve_app_skin(Some(&self.app_skin)).to_string();
+                let skin_changed = skin != self.skin;
+                if skin_changed {
+                    self.skin = skin;
+                }
+                if changed || skin_changed {
                     self.rebuild_cached_theme();
                     if self.window_mode {
                         return self.apply_window_theme();
